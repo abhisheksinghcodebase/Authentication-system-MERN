@@ -5,6 +5,7 @@ import {
   updateProfile,
   changePassword,
   deleteAccount,
+  setAccessToken,
 } from '../api/authApi';
 
 // ─── Tab: Profile View ────────────────────────────────────────────────────────
@@ -173,6 +174,9 @@ const ChangePasswordTab = () => {
     setLoading(true);
     try {
       const data = await changePassword(form.currentPassword, form.newPassword);
+      if (data.token) {
+        setAccessToken(data.token);
+      }
       setStatus({ error: '', success: data.message });
       setForm({ currentPassword: '', newPassword: '', confirm: '' });
     } catch (err) {
@@ -286,7 +290,7 @@ const DashboardPage = () => {
 
   const handleDeleteAccount = async () => {
     await deleteAccount();
-    logout();
+    await logout();
     navigate('/login');
   };
 

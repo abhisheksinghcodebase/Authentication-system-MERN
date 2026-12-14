@@ -51,4 +51,5 @@ const sendEmail = async ({ to, subject, html }) => {
   return info;
 };
 
+sendEmail.sendEmail = sendEmail;
 module.exports = sendEmail;

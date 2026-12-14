@@ -1,10 +1,12 @@
 # 🔐 AuthSystem — Full-Stack Login & Account Management
 
-A clean, educational full-stack authentication system built with:
+A full-stack authentication system built with:
 - **Backend**: Node.js + Express + MongoDB (Mongoose)
-- **Frontend**: React (minimalist — to keep focus on backend concepts)
-- **Auth**: JWT (JSON Web Tokens)
+- **Frontend**: React 19 + React Router v7 + Axios
+- **Auth**: Short-lived in-memory Access JWT + rotating HTTP-only Refresh Token cookies
+- **Security**: Rate limiting on auth/account endpoints, SHA-256 hashed reset & refresh tokens, no reset-link leakage in API responses
 - **Email**: Nodemailer (for forgot password flow)
+- **Testing & CI**: Vitest + Supertest + `mongodb-memory-server` (backend), React Testing Library (frontend), GitHub Actions CI
 
 ---
 
@@ -12,38 +14,47 @@ A clean, educational full-stack authentication system built with:
 
 ```
 Loginsystem/
+├── .github/workflows/ci.yml   # GitHub Actions CI (backend + frontend tests & build)
 ├── backend/
 │   ├── config/
 │   │   └── db.js              # MongoDB connection
 │   ├── controllers/
-│   │   └── authController.js  # All business logic (8 functions)
+│   │   └── authController.js  # Auth, refresh rotation, profile & reset handlers
 │   ├── middleware/
 │   │   ├── auth.js            # JWT protect middleware
-│   │   └── asyncHandler.js    # Async error wrapper
+│   │   ├── asyncHandler.js    # Async error wrapper
+│   │   └── rateLimiter.js     # express-rate-limit factories
 │   ├── models/
-│   │   └── User.js            # Mongoose schema + pre-save hooks
+│   │   ├── User.js            # Mongoose schema + pre-save hooks
+│   │   └── RefreshToken.js    # Hashed refresh token store + family tracking
 │   ├── routes/
-│   │   └── authRoutes.js      # Route → Controller mapping
+│   │   └── authRoutes.js      # Route → Rate limiter → Controller mapping
+│   ├── tests/
+│   │   ├── unit/              # Model & middleware unit tests
+│   │   └── integration/       # Supertest + mongodb-memory-server API & rate-limit tests
 │   ├── utils/
-│   │   ├── generateToken.js   # JWT signer
+│   │   ├── generateToken.js   # Short-lived access JWT + refresh cookie helpers
 │   │   └── sendEmail.js       # Nodemailer wrapper
-│   ├── .env                   # ← Edit this!
-│   └── server.js              # Express app entry point
+│   ├── app.js                 # Express app factory (used by server.js & tests)
+│   ├── vitest.config.js       # Vitest configuration
+│   └── server.js              # HTTP server entry point
 │
 └── frontend/
     ├── public/index.html
     └── src/
-        ├── api/authApi.js        # Axios instance + all API calls
-        ├── context/AuthContext.js # Global auth state (React Context)
+        ├── __tests__/            # Frontend route guard, AuthContext & DocsPage tests
+        ├── api/authApi.js        # Axios instance (in-memory token + auto-refresh)
+        ├── context/AuthContext.js # Session restore via HTTP-only refresh cookie
         ├── components/Navbar.js
         ├── pages/
         │   ├── LoginPage.js
         │   ├── RegisterPage.js
         │   ├── DashboardPage.js   # Profile + Edit + Password + Danger Zone
         │   ├── ForgotPasswordPage.js
-        │   └── ResetPasswordPage.js
-        ├── App.js               # Router + Private/Public route guards
-        └── index.css            # Design system
+        │   ├── ResetPasswordPage.js
+        │   └── DocsPage.js        # Plain-language User Guide (/docs)
+        ├── App.js                 # Router + Private/Public route guards
+        └── index.css              # Design system
 ```
 
 ---
@@ -57,8 +68,16 @@ mongod
 ```
 
 ### 2. Configure Backend Credentials
-Edit `backend/.env`:
+Copy `backend/.env.example` to `backend/.env` and edit as needed:
 ```env
+PORT=5000
+MONGO_URI=mongodb://localhost:27017/loginsystem
+JWT_SECRET=your_super_secret_jwt_key_change_this_in_production
+JWT_ACCESS_EXPIRE=15m
+REFRESH_TOKEN_EXPIRE_DAYS=7
+COOKIE_SAME_SITE=lax
+CLIENT_URL=http://localhost:3000
+
 # Email (for forgot password)
 EMAIL_USER=your_gmail@gmail.com
 EMAIL_PASS=your_gmail_app_password
@@ -85,65 +104,55 @@ Server starts at **http://localhost:5000**
 cd frontend
 npm start      # uses react-scripts
 ```
-App opens at **http://localhost:3000**
+App opens at **http://localhost:3000** (and the plain-language User Guide is available at **http://localhost:3000/docs**)
+
+---
+
+## 🧪 Running Automated Tests
+
+From the repository root:
+```bash
+npm run test:api       # Backend unit + integration tests (Vitest + Supertest + mongodb-memory-server)
+npm run test:frontend  # Frontend tests (React Testing Library)
+npm test               # Run both backend and frontend suites
+npm run build          # Build frontend production bundle
+```
 
 ---
 
 ## 🔌 API Endpoints
 
-| Method | Route | Auth | Description |
-|--------|-------|------|-------------|
-| POST | `/api/auth/register` | Public | Create account |
-| POST | `/api/auth/login` | Public | Login, returns JWT |
-| POST | `/api/auth/google` | Public | Google OAuth login & auto-registration |
-| GET | `/api/auth/google-client-id` | Public | Get configured Google Client ID |
-| GET | `/api/auth/me` | 🔒 JWT | Get own profile |
-| PUT | `/api/auth/update-profile` | 🔒 JWT | Edit name/phone/bio/avatar |
-| PUT | `/api/auth/change-password` | 🔒 JWT | Change password |
-| POST | `/api/auth/forgot-password` | Public | Email reset link |
-| POST | `/api/auth/reset-password/:token` | Public | Set new password |
-| DELETE | `/api/auth/delete-account` | 🔒 JWT | Delete account |
+| Method | Route | Auth | Rate Limited | Description |
+|--------|-------|------|--------------|-------------|
+| POST | `/api/auth/register` | Public | Yes | Create account & set refresh cookie |
+| POST | `/api/auth/login` | Public | Yes | Login, returns short-lived access JWT & sets refresh cookie |
+| POST | `/api/auth/refresh` | Cookie | Yes | Rotate refresh cookie & issue new access JWT |
+| POST | `/api/auth/logout` | Cookie | No | Revoke refresh token & clear cookie |
+| POST | `/api/auth/google` | Public | Yes | Google OAuth login/auto-registration (verified emails only) |
+| GET | `/api/auth/google-client-id` | Public | No | Get configured Google Client ID |
+| GET | `/api/auth/me` | 🔒 JWT | No | Get own profile |
+| PUT | `/api/auth/update-profile` | 🔒 JWT | No | Edit name/phone/bio/avatar |
+| PUT | `/api/auth/change-password` | 🔒 JWT | Yes | Change password & revoke older refresh tokens |
+| POST | `/api/auth/forgot-password` | Public | Yes | Email reset link (generic response only) |
+| POST | `/api/auth/reset-password/:token` | Public | Yes | Set new password & revoke older refresh tokens |
+| DELETE | `/api/auth/delete-account` | 🔒 JWT | Yes | Delete account & clear sessions |
 
 ---
 
-## 🧠 Key Concepts Demonstrated
+## 🧠 Key Security & Auth Concepts
 
-### JWT Authentication Flow
+### In-Memory Access JWT + Rotating HTTP-Only Refresh Cookie
 ```
-1. User logs in → server verifies email+password
-2. Server signs a JWT with user's id → returns token
-3. Client stores token in localStorage
-4. Every protected request sends: Authorization: Bearer <token>
-5. Middleware verifies token → attaches user to req.user
-```
-
-### Password Hashing (bcrypt)
-```
-User registers → pre-save hook runs → bcrypt.hash(password, 10)
-User logs in   → bcrypt.compare(submitted, stored_hash)
+1. User logs in → server verifies credentials
+2. Server returns a short-lived access JWT (15m) + sets an HttpOnly refreshToken cookie
+3. React stores the access JWT strictly in memory (never localStorage)
+4. On page refresh or 401, Axios calls POST /api/auth/refresh with the HttpOnly cookie
+5. Server validates the hashed refresh token, rotates it (same token family), and revokes the whole family if reuse is detected
 ```
 
-### Forgot Password Flow
+### Password Reset Privacy
 ```
-1. User submits email → server generates random 32-byte token
-2. Token is SHA-256 hashed and stored in DB with 10min expiry
-3. Raw (unhashed) token is sent via email as URL
-4. User clicks link → frontend sends token to /reset-password/:token
-5. Server hashes incoming token → compares with stored hash
-6. If match & not expired → update password, clear token
+1. User submits email → server generates 32-byte token, stores SHA-256 hash (10m expiry)
+2. Reset link is sent only via email (never returned in API JSON or logged)
+3. API always returns the same generic confirmation message
 ```
-
----
-
-## 🔧 Tech Stack Details
-
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| Runtime | Node.js | JavaScript on server |
-| Framework | Express.js | HTTP routing & middleware |
-| Database | MongoDB + Mongoose | NoSQL + schema/validation |
-| Auth | bcryptjs + JWT | Password hashing + stateless auth |
-| Email | Nodemailer | SMTP email delivery |
-| Frontend | React 19 | UI components |
-| HTTP Client | Axios | API requests from React |
-| Routing | React Router v7 | Client-side navigation |

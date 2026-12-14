@@ -8,8 +8,8 @@ const Navbar = () => {
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate('/login');
   };
 
@@ -19,6 +19,8 @@ const Navbar = () => {
         <Link to="/">🔐 Authentication System</Link>
       </div>
       <div className="navbar-links">
+        <Link to="/docs" className="nav-link">Docs</Link>
+
         {/* Light / Dark Mode Toggle */}
         <button
           type="button"

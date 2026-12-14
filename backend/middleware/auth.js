@@ -27,10 +27,17 @@ const protect = async (req, res, next) => {
     // 2. Verify the token
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
+    if (decoded.type && decoded.type !== 'access') {
+      return res.status(401).json({
+        success: false,
+        message: 'Not authorized — invalid token type',
+      });
+    }
+
     // 3. Find the user from the decoded payload id
     const user = await User.findById(decoded.id);
 
-    if (!user) {
+    if (!user || !user.isActive) {
       return res.status(401).json({
         success: false,
         message: 'User not found — token invalid',

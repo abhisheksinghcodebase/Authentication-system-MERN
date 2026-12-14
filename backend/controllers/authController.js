@@ -1,8 +1,36 @@
 const crypto = require('crypto');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
-const generateToken = require('../utils/generateToken');
+const RefreshToken = require('../models/RefreshToken');
+const {
+  generateToken,
+  REFRESH_COOKIE_NAME,
+  hashToken,
+  getRefreshCookieOptions,
+  getClearRefreshCookieOptions,
+  createRefreshTokenSession,
+  revokeAllUserRefreshTokens,
+} = require('../utils/generateToken');
 const sendEmail = require('../utils/sendEmail');
+
+const formatUser = (user) => ({
+  id: user._id,
+  name: user.name,
+  email: user.email,
+  phone: user.phone || '',
+  bio: user.bio || '',
+  avatar: user.avatar || '',
+  authProvider: user.authProvider || 'local',
+  createdAt: user.createdAt,
+  updatedAt: user.updatedAt,
+});
+
+const issueSession = async (res, user, existingFamily = null) => {
+  const accessToken = generateToken(user._id);
+  const { rawToken } = await createRefreshTokenSession(user._id, existingFamily);
+  res.cookie(REFRESH_COOKIE_NAME, rawToken, getRefreshCookieOptions());
+  return accessToken;
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // @route   POST /api/auth/register
@@ -17,29 +45,22 @@ const register = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please provide name, email and password' });
     }
 
-    const existingUser = await User.findOne({ email });
+    const normalizedEmail = email.trim().toLowerCase();
+    const existingUser = await User.findOne({ email: normalizedEmail });
     if (existingUser) {
       return res.status(400).json({ success: false, message: 'Email already registered' });
     }
 
-    const user = await User.create({ name, email, password });
+    const user = await User.create({ name, email: normalizedEmail, password });
+    const token = await issueSession(res, user);
 
     res.status(201).json({
       success: true,
       message: 'Account created successfully',
-      token: generateToken(user._id),
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        bio: user.bio,
-        avatar: user.avatar,
-        createdAt: user.createdAt,
-      },
+      token,
+      user: formatUser(user),
     });
   } catch (err) {
-    console.error(err);
     if (err.code === 11000) {
       return res.status(400).json({ success: false, message: 'Email already in use' });
     }
@@ -53,7 +74,7 @@ const register = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // @route   POST /api/auth/login
-// @desc    Authenticate user & return token
+// @desc    Authenticate user & return short-lived access token + refresh cookie
 // @access  Public
 // ─────────────────────────────────────────────────────────────────────────────
 const login = async (req, res) => {
@@ -64,9 +85,10 @@ const login = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please provide email and password' });
     }
 
-    const user = await User.findOne({ email }).select('+password');
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail }).select('+password');
 
-    if (!user) {
+    if (!user || !user.password) {
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 
@@ -75,22 +97,108 @@ const login = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 
+    const token = await issueSession(res, user);
+
     res.json({
       success: true,
       message: 'Logged in successfully',
-      token: generateToken(user._id),
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        bio: user.bio,
-        avatar: user.avatar,
-        createdAt: user.createdAt,
-      },
+      token,
+      user: formatUser(user),
     });
   } catch (err) {
-    console.error(err);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// @route   POST /api/auth/refresh
+// @desc    Rotate HTTP-only refresh token cookie and issue a fresh access token
+// @access  Public (via HTTP-only cookie)
+// ─────────────────────────────────────────────────────────────────────────────
+const refreshAccessToken = async (req, res) => {
+  try {
+    const rawToken = req.cookies?.[REFRESH_COOKIE_NAME];
+    if (!rawToken) {
+      return res.status(401).json({ success: false, message: 'Refresh token missing' });
+    }
+
+    const tokenHash = hashToken(rawToken);
+    const storedToken = await RefreshToken.findOne({ tokenHash });
+
+    if (!storedToken) {
+      res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+      return res.status(401).json({ success: false, message: 'Invalid refresh token' });
+    }
+
+    // Reuse detection: if a previously rotated/revoked token is presented again,
+    // revoke the entire token family immediately.
+    if (storedToken.revokedAt) {
+      await RefreshToken.updateMany(
+        { family: storedToken.family, revokedAt: null },
+        { $set: { revokedAt: new Date() } }
+      );
+      res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token reuse detected. Please log in again.',
+      });
+    }
+
+    if (storedToken.expiresAt <= new Date()) {
+      storedToken.revokedAt = new Date();
+      await storedToken.save();
+      res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token expired. Please log in again.',
+      });
+    }
+
+    const user = await User.findById(storedToken.user);
+    if (!user || !user.isActive) {
+      storedToken.revokedAt = new Date();
+      await storedToken.save();
+      res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+      return res.status(401).json({ success: false, message: 'User not found or inactive' });
+    }
+
+    const accessToken = generateToken(user._id);
+    const newSession = await createRefreshTokenSession(user._id, storedToken.family);
+
+    storedToken.revokedAt = new Date();
+    storedToken.replacedByTokenHash = newSession.tokenHash;
+    await storedToken.save();
+
+    res.cookie(REFRESH_COOKIE_NAME, newSession.rawToken, getRefreshCookieOptions());
+
+    res.json({
+      success: true,
+      token: accessToken,
+      user: formatUser(user),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// @route   POST /api/auth/logout
+// @desc    Revoke refresh token and clear HTTP-only cookie
+// @access  Public
+// ─────────────────────────────────────────────────────────────────────────────
+const logout = async (req, res) => {
+  try {
+    const rawToken = req.cookies?.[REFRESH_COOKIE_NAME];
+    if (rawToken) {
+      await RefreshToken.findOneAndUpdate(
+        { tokenHash: hashToken(rawToken), revokedAt: null },
+        { $set: { revokedAt: new Date() } }
+      );
+    }
+
+    res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+    res.json({ success: true, message: 'Logged out successfully' });
+  } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
   }
 };
@@ -102,19 +210,9 @@ const login = async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 const getMe = async (req, res) => {
   try {
-    const user = req.user;
     res.json({
       success: true,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        bio: user.bio,
-        avatar: user.avatar,
-        createdAt: user.createdAt,
-        updatedAt: user.updatedAt,
-      },
+      user: formatUser(req.user),
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
@@ -144,16 +242,7 @@ const updateProfile = async (req, res) => {
     res.json({
       success: true,
       message: 'Profile updated',
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        bio: user.bio,
-        avatar: user.avatar,
-        createdAt: user.createdAt,
-        updatedAt: user.updatedAt,
-      },
+      user: formatUser(user),
     });
   } catch (err) {
     if (err.name === 'ValidationError') {
@@ -166,7 +255,7 @@ const updateProfile = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // @route   PUT /api/auth/change-password
-// @desc    Change password (requires current password)
+// @desc    Change password (requires current password) & rotate sessions
 // @access  Private
 // ─────────────────────────────────────────────────────────────────────────────
 const changePassword = async (req, res) => {
@@ -178,6 +267,13 @@ const changePassword = async (req, res) => {
     }
 
     const user = await User.findById(req.user._id).select('+password');
+
+    if (!user.password) {
+      return res.status(400).json({
+        success: false,
+        message: 'Google-authenticated accounts do not have a local password to change',
+      });
+    }
 
     const isMatch = await user.matchPassword(currentPassword);
     if (!isMatch) {
@@ -191,7 +287,10 @@ const changePassword = async (req, res) => {
     user.password = newPassword;
     await user.save();
 
-    res.json({ success: true, message: 'Password changed successfully' });
+    await revokeAllUserRefreshTokens(user._id);
+    const token = await issueSession(res, user);
+
+    res.json({ success: true, message: 'Password changed successfully', token });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
   }
@@ -199,7 +298,7 @@ const changePassword = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // @route   POST /api/auth/forgot-password
-// @desc    Generate reset token & email it to user
+// @desc    Generate reset token & email it to user (generic response only)
 // @access  Public
 // ─────────────────────────────────────────────────────────────────────────────
 const forgotPassword = async (req, res) => {
@@ -210,7 +309,8 @@ const forgotPassword = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please provide your email' });
     }
 
-    const user = await User.findOne({ email });
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail });
 
     // Generic message even if email not found (security best practice)
     if (!user) {
@@ -223,7 +323,8 @@ const forgotPassword = async (req, res) => {
     const resetToken = user.getResetPasswordToken();
     await user.save({ validateBeforeSave: false });
 
-    const resetUrl = `${process.env.CLIENT_URL}/reset-password/${resetToken}`;
+    const clientUrl = (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/+$/, '');
+    const resetUrl = `${clientUrl}/reset-password/${resetToken}`;
 
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
@@ -244,21 +345,16 @@ const forgotPassword = async (req, res) => {
       </div>
     `;
 
-    console.log(`\n🔑 [PASSWORD RESET LINK GENERATED] For ${user.email}:`);
-    console.log(`🔗 ${resetUrl}\n`);
-
     try {
-      await sendEmail({ to: user.email, subject: 'Password Reset Request', html });
+      await sendEmail.sendEmail({ to: user.email, subject: 'Password Reset Request', html });
       res.json({
         success: true,
         message: 'If that email exists, a reset link has been sent',
-        previewUrl: resetUrl,
       });
     } catch (emailError) {
       user.resetPasswordToken = undefined;
       user.resetPasswordExpire = undefined;
       await user.save({ validateBeforeSave: false });
-      console.error('Email error:', emailError);
       res.status(500).json({ success: false, message: 'Email could not be sent' });
     }
   } catch (err) {
@@ -301,10 +397,14 @@ const resetPassword = async (req, res) => {
     user.resetPasswordExpire = undefined;
     await user.save();
 
+    await revokeAllUserRefreshTokens(user._id);
+    const accessToken = await issueSession(res, user);
+
     res.json({
       success: true,
       message: 'Password reset successful. You can now log in.',
-      token: generateToken(user._id),
+      token: accessToken,
+      user: formatUser(user),
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
@@ -313,12 +413,14 @@ const resetPassword = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // @route   DELETE /api/auth/delete-account
-// @desc    Permanently delete user account
+// @desc    Permanently delete user account & clear sessions
 // @access  Private
 // ─────────────────────────────────────────────────────────────────────────────
 const deleteAccount = async (req, res) => {
   try {
+    await RefreshToken.deleteMany({ user: req.user._id });
     await User.findByIdAndDelete(req.user._id);
+    res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
     res.json({ success: true, message: 'Account deleted permanently' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
@@ -366,6 +468,10 @@ const googleLogin = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid Google token payload' });
     }
 
+    if (payload.email_verified !== true) {
+      return res.status(400).json({ success: false, message: 'Google email address must be verified' });
+    }
+
     const { sub: googleId, email, name, picture } = payload;
 
     // Find existing user by googleId OR email
@@ -397,23 +503,15 @@ const googleLogin = async (req, res) => {
       });
     }
 
+    const token = await issueSession(res, user);
+
     res.json({
       success: true,
       message: 'Logged in successfully with Google',
-      token: generateToken(user._id),
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone || '',
-        bio: user.bio || '',
-        avatar: user.avatar || '',
-        authProvider: user.authProvider || 'google',
-        createdAt: user.createdAt,
-      },
+      token,
+      user: formatUser(user),
     });
   } catch (err) {
-    console.error('Google Auth Error:', err.message);
     res.status(400).json({
       success: false,
       message: 'Google authentication failed: ' + (err.message || 'Invalid token'),
@@ -424,6 +522,8 @@ const googleLogin = async (req, res) => {
 module.exports = {
   register,
   login,
+  refreshAccessToken,
+  logout,
   googleLogin,
   getGoogleClientId,
   getMe,

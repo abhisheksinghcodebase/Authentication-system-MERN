@@ -6,21 +6,16 @@ const ForgotPasswordPage = () => {
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [previewUrl, setPreviewUrl] = useState('');
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setSuccess('');
-    setPreviewUrl('');
     setLoading(true);
     try {
       const data = await forgotPassword(email);
       setSuccess(data.message);
-      if (data.previewUrl) {
-        setPreviewUrl(data.previewUrl);
-      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -37,21 +32,12 @@ const ForgotPasswordPage = () => {
         </p>
 
         {error && <div className="alert alert-error">{error}</div>}
-        {success && <div className="alert alert-success">{success}</div>}
-
-        {previewUrl && (
-          <div className="alert alert-success" style={{ marginTop: '0.75rem', wordBreak: 'break-all' }}>
-            <p><strong>🛠️ Local Dev Shortcut:</strong></p>
-            <p style={{ margin: '0.5rem 0', fontSize: '0.85rem' }}>
-              Since you're running locally, here is your generated reset link:
+        {success && (
+          <div className="alert alert-success">
+            <p>{success}</p>
+            <p style={{ marginTop: '0.5rem', fontSize: '0.85rem' }}>
+              Check your inbox and spam folder. Reset links expire after 10 minutes.
             </p>
-            <a
-              href={previewUrl}
-              className="btn btn-outline btn-sm"
-              style={{ display: 'inline-block', marginTop: '0.25rem' }}
-            >
-              Open Reset Link →
-            </a>
           </div>
         )}
 
@@ -77,6 +63,8 @@ const ForgotPasswordPage = () => {
 
         <p className="auth-footer">
           <Link to="/login">← Back to login</Link>
+          {' · '}
+          <Link to="/docs">Need help?</Link>
         </p>
       </div>
     </div>

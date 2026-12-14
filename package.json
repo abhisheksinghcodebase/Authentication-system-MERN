@@ -5,7 +5,10 @@
   "scripts": {
     "server": "npm run dev --prefix backend",
     "client": "npm start --prefix frontend",
-    "test:api": "node backend/test_api.js"
+    "test": "npm test --prefix backend && npm test --prefix frontend -- --watchAll=false",
+    "test:api": "npm test --prefix backend",
+    "test:frontend": "npm test --prefix frontend -- --watchAll=false",
+    "build": "npm run build --prefix frontend"
   },
   "keywords": ["auth", "jwt", "express", "react", "mongodb", "nodemailer"],
   "author": "",

@@ -178,6 +178,8 @@ const RegisterPage = () => {
 
         <p className="auth-footer">
           Already have an account? <Link to="/login">Log in</Link>
+          {' · '}
+          <Link to="/docs">User Guide</Link>
         </p>
       </div>
     </div>

@@ -147,6 +147,8 @@ const LoginPage = () => {
 
         <p className="auth-footer">
           Don't have an account? <Link to="/register">Register</Link>
+          {' · '}
+          <Link to="/docs">User Guide</Link>
         </p>
       </div>
     </div>
