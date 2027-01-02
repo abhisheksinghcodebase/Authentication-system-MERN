@@ -13,7 +13,7 @@ A full-stack authentication system built with:
 ## 📁 Project Structure
 
 ```
-Loginsystem/
+Authentication-system-MERN/
 ├── .github/workflows/ci.yml   # GitHub Actions CI (backend + frontend tests & build)
 ├── backend/
 │   ├── config/
@@ -71,11 +71,19 @@ mongod
 Copy `backend/.env.example` to `backend/.env` and edit as needed:
 ```env
 PORT=5000
+NODE_ENV=development
+TRUST_PROXY=false
 MONGO_URI=mongodb://localhost:27017/loginsystem
 JWT_SECRET=your_super_secret_jwt_key_change_this_in_production
 JWT_ACCESS_EXPIRE=15m
 REFRESH_TOKEN_EXPIRE_DAYS=7
 COOKIE_SAME_SITE=lax
+DISABLE_RATE_LIMIT=false
+RATE_LIMIT_LOGIN_MAX=10
+RATE_LIMIT_REGISTER_MAX=10
+RATE_LIMIT_RESET_MAX=5
+RATE_LIMIT_REFRESH_MAX=30
+RATE_LIMIT_ACCOUNT_MAX=10
 CLIENT_URL=http://localhost:3000
 
 # Email (for forgot password)
@@ -84,7 +92,6 @@ EMAIL_PASS=your_gmail_app_password
 
 # Google OAuth 2.0
 GOOGLE_CLIENT_ID=your_google_client_id_here.apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=your_google_client_secret_here
 ```
 
 > **Google OAuth Setup**:
@@ -117,6 +124,48 @@ npm run test:frontend  # Frontend tests (React Testing Library)
 npm test               # Run both backend and frontend suites
 npm run build          # Build frontend production bundle
 ```
+
+## 🤝 Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, testing, branch naming, and pull request expectations. The project is available under the [ISC License](LICENSE).
+
+## 🌐 Split Frontend and Backend Deployment
+
+Deploy the frontend and backend as separate services, then configure their public URLs explicitly.
+
+### Backend
+
+Set these environment variables on the backend service:
+
+| Variable | Purpose | Example |
+|----------|---------|---------|
+| `NODE_ENV` | Use `production` outside local development | `production` |
+| `MONGO_URI` | MongoDB connection string | `mongodb+srv://...` |
+| `JWT_SECRET` | Secret used to sign access and reset tokens | A long random value |
+| `CLIENT_URL` | Exact public frontend origin; must not include a trailing slash | `https://app.example.com` |
+| `COOKIE_SAME_SITE` | Cross-site cookie mode | `none` for a frontend/backend on different sites |
+| `TRUST_PROXY` | Set to `true` behind exactly one trusted reverse proxy | `true` |
+| `DISABLE_RATE_LIMIT` | Disables auth/account rate limiting when `true` | `false` |
+| `RATE_LIMIT_LOGIN_MAX` | Login attempts allowed per window | `10` |
+| `RATE_LIMIT_REGISTER_MAX` | Registrations allowed per window | `10` |
+| `RATE_LIMIT_RESET_MAX` | Password reset requests allowed per window | `5` |
+| `RATE_LIMIT_REFRESH_MAX` | Refresh requests allowed per window | `30` |
+| `RATE_LIMIT_ACCOUNT_MAX` | Account operations allowed per window | `10` |
+
+When `COOKIE_SAME_SITE=none`, set `NODE_ENV=production` so the refresh cookie is marked `Secure`. Never use `Secure=false` cookie mode over production HTTPS. If the frontend and backend share a registrable domain, `lax` is usually sufficient and avoids unnecessary third-party-cookie requirements.
+
+Set `TRUST_PROXY=true` only when the platform terminates the client connection through a trusted reverse proxy. This lets Express honor the proxy client address and prevents all users behind an untrusted proxy from sharing the same rate-limit bucket.
+
+### Frontend
+
+Set the frontend API origin and Google OAuth client ID at build time:
+
+```env
+REACT_APP_API_URL=https://api.example.com/api
+REACT_APP_GOOGLE_CLIENT_ID=your_google_client_id.apps.googleusercontent.com
+```
+
+In Google Cloud Console, add the production frontend URL as an authorized JavaScript origin. Add the frontend URL to `CLIENT_URL` and configure HTTPS cookies and CORS consistently.
 
 ---
 
