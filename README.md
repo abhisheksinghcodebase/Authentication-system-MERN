@@ -326,6 +326,8 @@ GitHub Actions runs on pushes and pull requests targeting `main` or `master`:
 - Runs frontend tests in CI mode
 - Creates a production frontend build
 
+[![ Application Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/abhisheksinghcodebase/authentication-system-mern?utm_source=readme&utm_medium=badge)
+
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, testing expectations, branch conventions, and pull-request guidelines.
